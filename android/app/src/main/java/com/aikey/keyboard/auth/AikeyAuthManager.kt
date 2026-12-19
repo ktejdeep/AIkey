@@ -3,6 +3,7 @@ package com.aikey.keyboard.auth
 import android.content.Context
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
@@ -26,33 +27,88 @@ interface AuthTokenProvider {
 
 class AikeyAuthManager(private val context: Context) : AuthTokenProvider {
 
+    private val appContext = context.applicationContext ?: context
     private var appCheckInstalled = false
+    private var lastInitError: String? = null
 
-    override fun isFirebaseConfigured(): Boolean {
+    private fun ensureInitialized(): Boolean {
         return try {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context) != null
-            } else {
-                true
+            if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+                lastInitError = null
+                return true
             }
-        } catch (_: Exception) {
+            val options = FirebaseOptions.fromResource(appContext)
+            if (options == null) {
+                lastInitError = "Firebase resources missing from APK (rebuild with google-services plugin)."
+                return false
+            }
+            FirebaseApp.initializeApp(appContext, options)
+            lastInitError = null
+            true
+        } catch (e: Exception) {
+            lastInitError = e.message ?: e::class.java.simpleName
             false
         }
     }
 
+    override fun isFirebaseConfigured(): Boolean = ensureInitialized()
+
     override fun currentUserEmail(): String? {
-        if (!isFirebaseConfigured()) return null
+        if (!ensureInitialized()) return null
         return try {
-            FirebaseAuth.getInstance().currentUser?.email ?: FirebaseAuth.getInstance().currentUser?.uid
+            val user = FirebaseAuth.getInstance().currentUser ?: return null
+            user.email ?: if (user.isAnonymous) "Guest (${user.uid.take(6)})" else user.uid
         } catch (_: Exception) {
             null
         }
     }
 
+    suspend fun signInWithEmail(email: String, password: String): Result<String> {
+        if (!ensureInitialized()) {
+            return Result.failure(IllegalStateException(lastInitError ?: "Firebase not configured"))
+        }
+        return try {
+            val auth = FirebaseAuth.getInstance()
+            val result = auth.signInWithEmailAndPassword(email.trim(), password).awaitTask()
+            val label = result.user?.email ?: result.user?.uid ?: "Signed in"
+            Result.success(label)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun registerWithEmail(email: String, password: String): Result<String> {
+        if (!ensureInitialized()) {
+            return Result.failure(IllegalStateException(lastInitError ?: "Firebase not configured"))
+        }
+        return try {
+            val auth = FirebaseAuth.getInstance()
+            val result = auth.createUserWithEmailAndPassword(email.trim(), password).awaitTask()
+            val label = result.user?.email ?: result.user?.uid ?: "Signed in"
+            Result.success(label)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun signInAnonymously(): Result<String> {
+        if (!ensureInitialized()) {
+            return Result.failure(IllegalStateException(lastInitError ?: "Firebase not configured"))
+        }
+        return try {
+            val auth = FirebaseAuth.getInstance()
+            val result = auth.signInAnonymously().awaitTask()
+            val uid = result.user?.uid?.take(6) ?: "guest"
+            Result.success("Guest ($uid)")
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchTokens(): AuthTokensResult {
-        if (!isFirebaseConfigured()) {
+        if (!ensureInitialized()) {
             return AuthTokensResult.NotConfigured(
-                "Firebase is not configured (missing google-services.json)."
+                lastInitError ?: "Firebase is not configured (missing google-services.json)."
             )
         }
 
@@ -87,7 +143,7 @@ class AikeyAuthManager(private val context: Context) : AuthTokenProvider {
     }
 
     override fun signOut() {
-        if (isFirebaseConfigured()) {
+        if (ensureInitialized()) {
             FirebaseAuth.getInstance().signOut()
         }
     }
