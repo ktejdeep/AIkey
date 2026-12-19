@@ -10,10 +10,14 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: z.string().trim().optional().default(""),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().trim().optional().default(""),
   GOOGLE_APPLICATION_CREDENTIALS: z.string().trim().optional().default(""),
+  REQUIRE_AUTH: z
+    .string()
+    .optional()
+    .transform((v) => v === "true"),
   REQUIRE_APP_CHECK: z
     .string()
     .optional()
-    .transform((v) => v !== "false"),
+    .transform((v) => v === "true"),
   GEMINI_API_KEY: z.string().trim().optional().default(""),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-2.5-flash"),
   TAVILY_API_KEY: z.string().trim().optional().default(""),

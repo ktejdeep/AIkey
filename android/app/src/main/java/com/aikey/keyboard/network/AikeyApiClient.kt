@@ -26,7 +26,7 @@ class AikeyApiClient(
 ) {
     suspend fun generate(
         baseUrl: String,
-        idToken: String,
+        idToken: String?,
         appCheckToken: String?,
         prompt: String
     ): ApiCallResult {
@@ -37,7 +37,7 @@ class AikeyApiClient(
 
     suspend fun answer(
         baseUrl: String,
-        idToken: String,
+        idToken: String?,
         appCheckToken: String?,
         question: String
     ): ApiCallResult {
@@ -48,7 +48,7 @@ class AikeyApiClient(
 
     suspend fun rewrite(
         baseUrl: String,
-        idToken: String,
+        idToken: String?,
         appCheckToken: String?,
         selectedText: String,
         precedingContext: String,
@@ -70,7 +70,7 @@ class AikeyApiClient(
     private suspend fun postJson(
         baseUrl: String,
         path: String,
-        idToken: String,
+        idToken: String?,
         appCheckToken: String?,
         jsonBodyProvider: () -> String
     ): ApiCallResult {
@@ -86,10 +86,12 @@ class AikeyApiClient(
 
         val requestBuilder = Request.Builder()
             .url("$normalized$path")
-            .header("Authorization", "Bearer $idToken")
             .header("Content-Type", "application/json")
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
 
+        if (!idToken.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "Bearer $idToken")
+        }
         if (!appCheckToken.isNullOrBlank()) {
             requestBuilder.header("X-Firebase-AppCheck", appCheckToken)
         }

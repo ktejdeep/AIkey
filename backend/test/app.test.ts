@@ -54,6 +54,7 @@ class StubSearchProvider implements SearchProvider {
 describe("AIKEY Backend API", () => {
   const baseConfig = loadConfig({
     NODE_ENV: "test",
+    REQUIRE_AUTH: "true",
     REQUIRE_APP_CHECK: "true",
     RATE_LIMIT_MAX_REQUESTS: "5",
     DAILY_USER_QUOTA: "10",
@@ -191,6 +192,7 @@ describe("AIKEY Backend API", () => {
   it("enforces rate limits and provider timeouts", async () => {
     const strictConfig = loadConfig({
       NODE_ENV: "test",
+      REQUIRE_AUTH: "true",
       REQUIRE_APP_CHECK: "false",
       RATE_LIMIT_MAX_REQUESTS: "2",
       DAILY_USER_QUOTA: "10"
@@ -246,5 +248,24 @@ describe("AIKEY Backend API", () => {
     const notFound = await request(app).get("/v1/does-not-exist");
     assert.equal(notFound.status, 404);
     assert.equal(notFound.body.error, "NOT_FOUND");
+  });
+
+  it("allows unauthenticated requests when REQUIRE_AUTH and REQUIRE_APP_CHECK are false", async () => {
+    const openConfig = loadConfig({
+      NODE_ENV: "test",
+      REQUIRE_AUTH: "false",
+      REQUIRE_APP_CHECK: "false"
+    });
+
+    const app = createApp({
+      config: openConfig,
+      tokenVerifier: new MockTokenVerifier(false),
+      aiProvider: new StubAIProvider(async () => ({ text: "Open response", provider: "stub" })),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const res = await request(app).post("/v1/ai/generate").send({ prompt: "Hello" });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.text, "Open response");
   });
 });

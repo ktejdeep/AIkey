@@ -19,30 +19,31 @@ class RemoteAiRequestExecutor(
             )
         }
 
-        val tokens = when (val authResult = authTokenProvider.fetchTokens()) {
+        val readyTokens = when (val authResult = authTokenProvider.fetchTokens()) {
             is AuthTokensResult.Ready -> authResult
-            is AuthTokensResult.NotConfigured -> return AiCommandResponse.NotConfigured(authResult.reason)
-            is AuthTokensResult.NotAuthenticated -> return AiCommandResponse.Error(authResult.reason)
-            is AuthTokensResult.Failed -> return AiCommandResponse.Error(authResult.reason)
+            else -> null
         }
+
+        val idToken = readyTokens?.idToken
+        val appCheckToken = readyTokens?.appCheckToken
 
         val apiResult = when (request) {
             is AiCommandRequest.Generate -> apiClient.generate(
                 baseUrl = backendUrl,
-                idToken = tokens.idToken,
-                appCheckToken = tokens.appCheckToken,
+                idToken = idToken,
+                appCheckToken = appCheckToken,
                 prompt = request.prompt
             )
             is AiCommandRequest.Answer -> apiClient.answer(
                 baseUrl = backendUrl,
-                idToken = tokens.idToken,
-                appCheckToken = tokens.appCheckToken,
+                idToken = idToken,
+                appCheckToken = appCheckToken,
                 question = request.question
             )
             is AiCommandRequest.Rewrite -> apiClient.rewrite(
                 baseUrl = backendUrl,
-                idToken = tokens.idToken,
-                appCheckToken = tokens.appCheckToken,
+                idToken = idToken,
+                appCheckToken = appCheckToken,
                 selectedText = request.selectedText,
                 precedingContext = request.precedingContext,
                 followingContext = request.followingContext,

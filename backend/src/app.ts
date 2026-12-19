@@ -64,7 +64,11 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use("/v1/health", createHealthRouter(tokenVerifier, aiProvider, searchProvider));
 
-  const authMiddleware = createFirebaseAuthMiddleware(tokenVerifier, config.REQUIRE_APP_CHECK);
+  const authMiddleware = createFirebaseAuthMiddleware(
+    tokenVerifier,
+    config.REQUIRE_AUTH,
+    config.REQUIRE_APP_CHECK
+  );
   const usageLimiter = new UsageLimiter(
     config.RATE_LIMIT_WINDOW_MS,
     config.RATE_LIMIT_MAX_REQUESTS,

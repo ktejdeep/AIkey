@@ -68,9 +68,16 @@ export interface AuthenticatedRequest extends Request {
 
 export function createFirebaseAuthMiddleware(
   verifier: TokenVerifier,
+  requireAuth: boolean,
   requireAppCheck: boolean
 ) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    if (!requireAuth && !requireAppCheck) {
+      req.uid = `anon:${req.ip || "unknown"}`;
+      next();
+      return;
+    }
+
     if (!verifier.isConfigured()) {
       req.errorCode = "FIREBASE_NOT_CONFIGURED";
       res.status(503).json({
@@ -100,6 +107,12 @@ export function createFirebaseAuthMiddleware(
         });
         return;
       }
+    }
+
+    if (!requireAuth) {
+      req.uid = `anon:${req.ip || "unknown"}`;
+      next();
+      return;
     }
 
     const authHeader = req.header("Authorization") ?? "";

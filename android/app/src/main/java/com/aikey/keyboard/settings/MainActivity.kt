@@ -150,12 +150,7 @@ private fun AikeyOnboardingAndSettingsScreen(
 
     var imeStatus by remember { mutableStateOf(readImeStatus(context)) }
     var backendUrlInput by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
-    var isFirebaseConfigured by remember { mutableStateOf(authManager.isFirebaseConfigured()) }
-    var currentUserEmail by remember { mutableStateOf(authManager.currentUserEmail()) }
-    var authEmail by remember { mutableStateOf("") }
-    var authPassword by remember { mutableStateOf("") }
-    var authStatusMessage by remember { mutableStateOf<String?>(null) }
-    var authBusy by remember { mutableStateOf(false) }
+    var urlStatusMessage by remember { mutableStateOf<String?>(null) }
     var testText by remember { mutableStateOf("") }
     var multilineText by remember { mutableStateOf("") }
     var emailText by remember { mutableStateOf("") }
@@ -393,17 +388,12 @@ private fun AikeyOnboardingAndSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "AI Backend & Account",
+                        text = "AI Backend",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = if (isFirebaseConfigured) {
-                            if (currentUserEmail != null) "Signed in: $currentUserEmail"
-                            else "Firebase configured • Not signed in"
-                        } else {
-                            "Firebase not configured (add google-services.json to enable Auth & App Check)"
-                        },
+                        text = "Free to use — no login required. Enter your HTTPS backend URL below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -416,109 +406,18 @@ private fun AikeyOnboardingAndSettingsScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val trimmed = backendUrlInput.trim().trimEnd('/')
-                            onBackendUrlChange(trimmed)
-                            authStatusMessage = if (trimmed.startsWith("https://")) {
-                                "Saved URL: $trimmed"
-                            } else {
-                                "Warning: URL must start with https://"
-                            }
-                        }) {
-                            Text("Save URL")
+                    Button(onClick = {
+                        val trimmed = backendUrlInput.trim().trimEnd('/')
+                        onBackendUrlChange(trimmed)
+                        urlStatusMessage = if (trimmed.startsWith("https://")) {
+                            "Saved URL: $trimmed"
+                        } else {
+                            "Warning: URL must start with https://"
                         }
-                        if (currentUserEmail != null) {
-                            OutlinedButton(onClick = {
-                                authManager.signOut()
-                                currentUserEmail = authManager.currentUserEmail()
-                                authStatusMessage = "Signed out."
-                            }) {
-                                Text("Sign Out")
-                            }
-                        }
+                    }) {
+                        Text("Save URL")
                     }
-
-                    if (isFirebaseConfigured && currentUserEmail == null) {
-                        OutlinedTextField(
-                            value = authEmail,
-                            onValueChange = { authEmail = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Email") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
-                        )
-                        OutlinedTextField(
-                            value = authPassword,
-                            onValueChange = { authPassword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Password") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = !authBusy && authEmail.isNotBlank() && authPassword.length >= 6,
-                                onClick = {
-                                    authBusy = true
-                                    authStatusMessage = null
-                                    scope.launch {
-                                        val res = authManager.signInWithEmail(authEmail, authPassword)
-                                        authBusy = false
-                                        res.onSuccess {
-                                            currentUserEmail = authManager.currentUserEmail()
-                                            authStatusMessage = "Signed in."
-                                        }.onFailure {
-                                            authStatusMessage = it.message ?: "Sign-in failed."
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text("Sign In")
-                            }
-                            OutlinedButton(
-                                enabled = !authBusy && authEmail.isNotBlank() && authPassword.length >= 6,
-                                onClick = {
-                                    authBusy = true
-                                    authStatusMessage = null
-                                    scope.launch {
-                                        val res = authManager.registerWithEmail(authEmail, authPassword)
-                                        authBusy = false
-                                        res.onSuccess {
-                                            currentUserEmail = authManager.currentUserEmail()
-                                            authStatusMessage = "Account created & signed in."
-                                        }.onFailure {
-                                            authStatusMessage = it.message ?: "Registration failed."
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text("Register")
-                            }
-                        }
-                        OutlinedButton(
-                            enabled = !authBusy,
-                            onClick = {
-                                authBusy = true
-                                authStatusMessage = null
-                                scope.launch {
-                                    val res = authManager.signInAnonymously()
-                                    authBusy = false
-                                    res.onSuccess {
-                                        currentUserEmail = authManager.currentUserEmail()
-                                        authStatusMessage = "Signed in as guest."
-                                    }.onFailure {
-                                        authStatusMessage = it.message ?: "Guest sign-in failed."
-                                    }
-                                }
-                            }
-                        ) {
-                            Text("Continue as Guest (Anonymous)")
-                        }
-                    }
-
-                    authStatusMessage?.let { msg ->
+                    urlStatusMessage?.let { msg ->
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall,

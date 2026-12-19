@@ -19,7 +19,8 @@ Node.js + TypeScript + Express API for AIKEY's `/ai` (`POST /v1/ai/generate`), `
 | `FIREBASE_PROJECT_ID` | Recommended | Firebase project ID string (default `""`, falls back to service account `project_id`) | Firebase project ID |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Yes (or `GOOGLE_APPLICATION_CREDENTIALS`) | Single-line JSON string of Firebase service account | Firebase Admin credentials |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Alternative | File path to service account JSON (default `""`) | Alternative to inline JSON |
-| `REQUIRE_APP_CHECK` | Recommended (`true`) | `"true"` \| `"false"` (default `true`) | Enforces `X-Firebase-AppCheck` header |
+| `REQUIRE_AUTH` | Optional | `"true"` \| `"false"` (default `false`) | Enforces Firebase ID token verification when `"true"` |
+| `REQUIRE_APP_CHECK` | Optional | `"true"` \| `"false"` (default `false`) | Enforces `X-Firebase-AppCheck` header when `"true"` |
 | `GEMINI_API_KEY` | Yes | Gemini API key string (default `""`) | Stored exclusively on backend |
 | `GEMINI_MODEL` | Optional | Model ID string (default `gemini-2.5-flash`) | Gemini model identifier |
 | `TAVILY_API_KEY` | Optional | Tavily API key string (default `""`) | Enables live search grounding for `/v1/ai/answer` |

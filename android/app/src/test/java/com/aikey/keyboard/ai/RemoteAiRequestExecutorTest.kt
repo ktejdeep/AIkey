@@ -45,21 +45,23 @@ class RemoteAiRequestExecutorTest {
     }
 
     @Test
-    fun `returns NotConfigured when Firebase is missing and Error when unauthenticated`() = runBlocking {
+    fun `still enforces HTTPS backend URL when Firebase is missing or unauthenticated`() = runBlocking {
         val unconfigured = RemoteAiRequestExecutor(
             authTokenProvider = FakeAuthProvider(AuthTokensResult.NotConfigured("Missing google-services.json")),
             apiClient = AikeyApiClient(),
-            backendUrlProvider = { "https://api.example.com" }
+            backendUrlProvider = { "http://insecure.example.com" }
         )
-        assertTrue(unconfigured.execute(AiCommandRequest.Generate("Hi")) is AiCommandResponse.NotConfigured)
+        val unconfiguredResp = unconfigured.execute(AiCommandRequest.Generate("Hi"))
+        assertTrue(unconfiguredResp is AiCommandResponse.Error)
+        assertEquals("Backend URL must use HTTPS.", (unconfiguredResp as AiCommandResponse.Error).message)
 
         val signedOut = RemoteAiRequestExecutor(
             authTokenProvider = FakeAuthProvider(AuthTokensResult.NotAuthenticated("Sign in required")),
             apiClient = AikeyApiClient(),
-            backendUrlProvider = { "https://api.example.com" }
+            backendUrlProvider = { "http://insecure.example.com" }
         )
         val signedOutResp = signedOut.execute(AiCommandRequest.Generate("Hi"))
         assertTrue(signedOutResp is AiCommandResponse.Error)
-        assertEquals("Sign in required", (signedOutResp as AiCommandResponse.Error).message)
+        assertEquals("Backend URL must use HTTPS.", (signedOutResp as AiCommandResponse.Error).message)
     }
 }
