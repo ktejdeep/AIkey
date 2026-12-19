@@ -1,0 +1,21 @@
+# Secrets & signing
+*.jks
+*.keystore
+keystore.properties
+.env
+google-services.json
+*firebase-adminsdk*.json
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/**/hs_err_pid*.log
+.idea/
+*.iml
+
+# Node.js / Backend
+backend/node_modules/
+backend/dist/
+backend/dist-test/

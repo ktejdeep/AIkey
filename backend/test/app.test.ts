@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import request from "supertest";
+import { createApp } from "../src/app.js";
+import { loadConfig } from "../src/config/env.js";
+import { TokenVerifier } from "../src/middleware/firebaseAuth.js";
+import {
+  AIGenerateInput,
+  AIGenerateOutput,
+  AIProvider,
+  ProviderTimeoutError
+} from "../src/providers/ai/AIProvider.js";
+import { GeminiAIProvider } from "../src/providers/ai/GeminiAIProvider.js";
+import { SearchProvider, SearchSnippet } from "../src/providers/search/SearchProvider.js";
+
+class MockTokenVerifier implements TokenVerifier {
+  constructor(private readonly configured = true) {}
+  isConfigured(): boolean {
+    return this.configured;
+  }
+  async verifyIdToken(token: string): Promise<{ uid: string }> {
+    if (token === "valid-id-token") return { uid: "user-123" };
+    throw new Error("Invalid token");
+  }
+  async verifyAppCheckToken(token: string): Promise<void> {
+    if (token !== "valid-appcheck-token") throw new Error("Invalid appcheck");
+  }
+}
+
+class StubAIProvider implements AIProvider {
+  readonly name = "stub";
+  constructor(
+    private readonly handler: (input: AIGenerateInput) => Promise<AIGenerateOutput>
+  ) {}
+  isConfigured(): boolean {
+    return true;
+  }
+  generate(input: AIGenerateInput): Promise<AIGenerateOutput> {
+    return this.handler(input);
+  }
+}
+
+class StubSearchProvider implements SearchProvider {
+  readonly name = "stub-search";
+  constructor(private readonly snippets: SearchSnippet[] = []) {}
+  isConfigured(): boolean {
+    return this.snippets.length > 0;
+  }
+  async search(): Promise<SearchSnippet[]> {
+    return this.snippets;
+  }
+}
+
+describe("AIKEY Backend API", () => {
+  const baseConfig = loadConfig({
+    NODE_ENV: "test",
+    REQUIRE_APP_CHECK: "true",
+    RATE_LIMIT_MAX_REQUESTS: "5",
+    DAILY_USER_QUOTA: "10",
+    MAX_PROMPT_CHARS: "500"
+  });
+
+  it("GET /v1/health reports configuration status", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(false),
+      aiProvider: new GeminiAIProvider("", "gemini-2.5-flash"),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const res = await request(app).get("/v1/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "ok");
+    assert.equal(res.body.firebaseConfigured, false);
+    assert.equal(res.body.aiProviderConfigured, false);
+  });
+
+  it("returns 503 when Firebase is not configured", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(false),
+      aiProvider: new StubAIProvider(async () => ({ text: "hi", provider: "stub" })),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const res = await request(app).post("/v1/ai/generate").send({ prompt: "Hello" });
+    assert.equal(res.status, 503);
+    assert.equal(res.body.error, "FIREBASE_NOT_CONFIGURED");
+  });
+
+  it("enforces Firebase App Check and ID Token", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(true),
+      aiProvider: new StubAIProvider(async () => ({ text: "hi", provider: "stub" })),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const noAppCheck = await request(app).post("/v1/ai/generate").send({ prompt: "Hello" });
+    assert.equal(noAppCheck.status, 401);
+    assert.equal(noAppCheck.body.error, "APP_CHECK_REQUIRED");
+
+    const noAuth = await request(app)
+      .post("/v1/ai/generate")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .send({ prompt: "Hello" });
+    assert.equal(noAuth.status, 401);
+    assert.equal(noAuth.body.error, "AUTH_REQUIRED");
+
+    const badAuth = await request(app)
+      .post("/v1/ai/generate")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer bad-token")
+      .send({ prompt: "Hello" });
+    assert.equal(badAuth.status, 401);
+    assert.equal(badAuth.body.error, "INVALID_AUTH_TOKEN");
+  });
+
+  it("returns 503 PROVIDER_NOT_CONFIGURED instead of fake AI responses when GEMINI_API_KEY is missing", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(true),
+      aiProvider: new GeminiAIProvider("", "gemini-2.5-flash"),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const res = await request(app)
+      .post("/v1/ai/generate")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "Write a short bio" });
+
+    assert.equal(res.status, 503);
+    assert.equal(res.body.error, "PROVIDER_NOT_CONFIGURED");
+  });
+
+  it("validates request body and handles /generate and /answer with search context", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(true),
+      aiProvider: new StubAIProvider(async (input) => ({
+        text: `Echo: ${input.userContent.slice(0, 20)}`,
+        provider: "stub"
+      })),
+      searchProvider: new StubSearchProvider([
+        { title: "Example", url: "https://example.com", snippet: "Tokyo is the capital." }
+      ])
+    });
+
+    const emptyRes = await request(app)
+      .post("/v1/ai/generate")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "   " });
+    assert.equal(emptyRes.status, 400);
+    assert.equal(emptyRes.body.error, "VALIDATION_ERROR");
+
+    const genRes = await request(app)
+      .post("/v1/ai/generate")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "Draft a thank you note" });
+    assert.equal(genRes.status, 200);
+    assert.match(genRes.body.text, /^Echo:/);
+    assert.equal(genRes.body.quotaRemaining, 8);
+
+    const ansRes = await request(app)
+      .post("/v1/ai/answer")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ question: "Capital of Japan?" });
+    assert.equal(ansRes.status, 200);
+    assert.equal(ansRes.body.usedLiveSearch, true);
+    assert.equal(ansRes.body.quotaRemaining, 7);
+
+    const rewriteRes = await request(app)
+      .post("/v1/ai/rewrite")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({
+        selectedText: "i am gonna go",
+        precedingContext: "Hey team, ",
+        followingContext: " to the meeting.",
+        instruction: "Make formal"
+      });
+    assert.equal(rewriteRes.status, 200);
+    assert.match(rewriteRes.body.text, /^Echo:/);
+    assert.equal(rewriteRes.body.quotaRemaining, 6);
+  });
+
+  it("enforces rate limits and provider timeouts", async () => {
+    const strictConfig = loadConfig({
+      NODE_ENV: "test",
+      REQUIRE_APP_CHECK: "false",
+      RATE_LIMIT_MAX_REQUESTS: "2",
+      DAILY_USER_QUOTA: "10"
+    });
+
+    const timeoutApp = createApp({
+      config: strictConfig,
+      tokenVerifier: new MockTokenVerifier(true),
+      aiProvider: new StubAIProvider(async () => {
+        throw new ProviderTimeoutError();
+      }),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const first = await request(timeoutApp)
+      .post("/v1/ai/generate")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "1" });
+    assert.equal(first.status, 504);
+    assert.equal(first.body.error, "PROVIDER_TIMEOUT");
+
+    const second = await request(timeoutApp)
+      .post("/v1/ai/generate")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "2" });
+    assert.equal(second.status, 504);
+
+    const third = await request(timeoutApp)
+      .post("/v1/ai/generate")
+      .set("Authorization", "Bearer valid-id-token")
+      .send({ prompt: "3" });
+    assert.equal(third.status, 429);
+    assert.equal(third.body.error, "RATE_LIMITED");
+  });
+});

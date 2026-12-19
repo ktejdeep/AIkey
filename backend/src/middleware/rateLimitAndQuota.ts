@@ -1,0 +1,64 @@
+import { NextFunction, Response } from "express";
+import { AuthenticatedRequest } from "./firebaseAuth.js";
+
+export interface QuotaResponse extends Response {
+  locals: {
+    quotaRemaining?: number;
+  };
+}
+
+export class UsageLimiter {
+  private readonly rateBuckets = new Map<string, number[]>();
+  private readonly dailyQuotas = new Map<string, { date: string; count: number }>();
+
+  constructor(
+    private readonly windowMs: number,
+    private readonly maxRequestsPerWindow: number,
+    private readonly dailyQuota: number
+  ) {}
+
+  middleware() {
+    return (req: AuthenticatedRequest, res: QuotaResponse, next: NextFunction): void => {
+      const uid = req.uid;
+      if (!uid) {
+        res.status(401).json({ error: "AUTH_REQUIRED", message: "Authenticated user required." });
+        return;
+      }
+
+      const now = Date.now();
+      const windowStart = now - this.windowMs;
+      const timestamps = (this.rateBuckets.get(uid) ?? []).filter((ts) => ts > windowStart);
+
+      if (timestamps.length >= this.maxRequestsPerWindow) {
+        req.errorCode = "RATE_LIMITED";
+        const retryAfterSec = Math.max(1, Math.ceil((timestamps[0] + this.windowMs - now) / 1000));
+        res.setHeader("Retry-After", String(retryAfterSec));
+        res.status(429).json({
+          error: "RATE_LIMITED",
+          message: `Rate limit exceeded. Try again in ${retryAfterSec}s.`
+        });
+        return;
+      }
+
+      const today = new Date(now).toISOString().slice(0, 10);
+      const currentQuota = this.dailyQuotas.get(uid);
+      const usedToday = currentQuota && currentQuota.date === today ? currentQuota.count : 0;
+
+      if (usedToday >= this.dailyQuota) {
+        req.errorCode = "QUOTA_EXCEEDED";
+        res.status(429).json({
+          error: "QUOTA_EXCEEDED",
+          message: "Daily AI usage quota exceeded."
+        });
+        return;
+      }
+
+      timestamps.push(now);
+      this.rateBuckets.set(uid, timestamps);
+      this.dailyQuotas.set(uid, { date: today, count: usedToday + 1 });
+      res.locals.quotaRemaining = Math.max(0, this.dailyQuota - (usedToday + 1));
+
+      next();
+    };
+  }
+}
