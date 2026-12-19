@@ -17,20 +17,31 @@ export class FirebaseAdminTokenVerifier implements TokenVerifier {
       return;
     }
 
-    if (config.FIREBASE_SERVICE_ACCOUNT_JSON) {
-      const parsed = JSON.parse(config.FIREBASE_SERVICE_ACCOUNT_JSON) as admin.ServiceAccount;
-      admin.initializeApp({
-        credential: admin.credential.cert(parsed),
-        projectId: config.FIREBASE_PROJECT_ID || parsed.projectId
-      });
-      this.configured = true;
-    } else if (config.GOOGLE_APPLICATION_CREDENTIALS) {
-      admin.initializeApp({
-        credential: admin.credential.applicationDefault(),
-        projectId: config.FIREBASE_PROJECT_ID || undefined
-      });
-      this.configured = true;
-    } else {
+    try {
+      if (config.FIREBASE_SERVICE_ACCOUNT_JSON) {
+        const parsed = JSON.parse(config.FIREBASE_SERVICE_ACCOUNT_JSON) as admin.ServiceAccount;
+        admin.initializeApp({
+          credential: admin.credential.cert(parsed),
+          projectId: config.FIREBASE_PROJECT_ID || parsed.projectId
+        });
+        this.configured = true;
+      } else if (config.GOOGLE_APPLICATION_CREDENTIALS) {
+        admin.initializeApp({
+          credential: admin.credential.applicationDefault(),
+          projectId: config.FIREBASE_PROJECT_ID || undefined
+        });
+        this.configured = true;
+      } else {
+        this.configured = false;
+      }
+    } catch {
+      console.error(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          event: "firebase_init_failed",
+          message: "Failed to initialize Firebase Admin SDK from environment credentials."
+        })
+      );
       this.configured = false;
     }
   }

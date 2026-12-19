@@ -1,11 +1,7 @@
 import { NextFunction, Response } from "express";
 import { AuthenticatedRequest } from "./firebaseAuth.js";
 
-export interface QuotaResponse extends Response {
-  locals: {
-    quotaRemaining?: number;
-  };
-}
+export type QuotaResponse = Response<unknown, { quotaRemaining?: number }>;
 
 export class UsageLimiter {
   private readonly rateBuckets = new Map<string, number[]>();
@@ -58,7 +54,27 @@ export class UsageLimiter {
       this.dailyQuotas.set(uid, { date: today, count: usedToday + 1 });
       res.locals.quotaRemaining = Math.max(0, this.dailyQuota - (usedToday + 1));
 
+      if (this.rateBuckets.size > 1000) {
+        this.pruneStaleEntries(windowStart, today);
+      }
+
       next();
     };
+  }
+
+  private pruneStaleEntries(windowStart: number, today: string): void {
+    for (const [key, list] of this.rateBuckets.entries()) {
+      const active = list.filter((ts) => ts > windowStart);
+      if (active.length === 0) {
+        this.rateBuckets.delete(key);
+      } else {
+        this.rateBuckets.set(key, active);
+      }
+    }
+    for (const [key, entry] of this.dailyQuotas.entries()) {
+      if (entry.date !== today) {
+        this.dailyQuotas.delete(key);
+      }
+    }
   }
 }

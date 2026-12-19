@@ -17,15 +17,45 @@ const app = createApp({
   searchProvider
 });
 
-app.listen(config.PORT, () => {
+const server = app.listen(config.PORT, "0.0.0.0", () => {
   console.log(
     JSON.stringify({
       ts: new Date().toISOString(),
       event: "server_started",
+      host: "0.0.0.0",
       port: config.PORT,
+      nodeEnv: config.NODE_ENV,
+      trustProxy: config.TRUST_PROXY,
       firebaseConfigured: tokenVerifier.isConfigured(),
       aiProviderConfigured: aiProvider.isConfigured(),
       searchProviderConfigured: searchProvider.isConfigured()
     })
   );
 });
+
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  console.log(
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      event: "server_shutting_down",
+      signal
+    })
+  );
+
+  const forceTimer = setTimeout(() => {
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref();
+
+  server.close(() => {
+    clearTimeout(forceTimer);
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import request from "supertest";
 import { createApp } from "../src/app.js";
 import { loadConfig } from "../src/config/env.js";
-import { TokenVerifier } from "../src/middleware/firebaseAuth.js";
+import { TokenVerifier, FirebaseAdminTokenVerifier } from "../src/middleware/firebaseAuth.js";
 import {
   AIGenerateInput,
   AIGenerateOutput,
@@ -224,5 +224,27 @@ describe("AIKEY Backend API", () => {
       .send({ prompt: "3" });
     assert.equal(third.status, 429);
     assert.equal(third.body.error, "RATE_LIMITED");
+  });
+
+  it("returns JSON 404 for unknown routes and handles malformed Firebase JSON safely", async () => {
+    const prodConfig = loadConfig({
+      NODE_ENV: "production",
+      FIREBASE_SERVICE_ACCOUNT_JSON: "{not-valid-json"
+    });
+    assert.equal(prodConfig.TRUST_PROXY, true);
+
+    const verifier = new FirebaseAdminTokenVerifier(prodConfig);
+    assert.equal(verifier.isConfigured(), false);
+
+    const app = createApp({
+      config: prodConfig,
+      tokenVerifier: verifier,
+      aiProvider: new GeminiAIProvider("", "gemini-2.5-flash"),
+      searchProvider: new StubSearchProvider()
+    });
+
+    const notFound = await request(app).get("/v1/does-not-exist");
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.body.error, "NOT_FOUND");
   });
 });

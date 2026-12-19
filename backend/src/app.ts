@@ -78,6 +78,14 @@ export function createApp(deps: AppDependencies): Express {
     createAiRouter(config, aiProvider, searchProvider)
   );
 
+  app.use((req: AuthenticatedRequest, res: Response) => {
+    req.errorCode = "NOT_FOUND";
+    res.status(404).json({
+      error: "NOT_FOUND",
+      message: "Endpoint not found."
+    });
+  });
+
   // Central error handler (never leaks stack traces or user prompts)
   app.use((err: unknown, req: AuthenticatedRequest, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) {

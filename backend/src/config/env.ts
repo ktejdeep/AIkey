@@ -6,7 +6,7 @@ const envSchema = z.object({
   TRUST_PROXY: z
     .string()
     .optional()
-    .transform((v) => v === "true"),
+    .transform((v) => v),
   FIREBASE_PROJECT_ID: z.string().trim().optional().default(""),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().trim().optional().default(""),
   GOOGLE_APPLICATION_CREDENTIALS: z.string().trim().optional().default(""),
@@ -24,8 +24,19 @@ const envSchema = z.object({
   MAX_PROMPT_CHARS: z.coerce.number().int().min(100).max(10000).default(2000)
 });
 
-export type AppConfig = z.infer<typeof envSchema>;
+export type AppConfig = Omit<z.infer<typeof envSchema>, "TRUST_PROXY"> & {
+  TRUST_PROXY: boolean;
+};
 
 export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
-  return envSchema.parse(rawEnv);
+  const parsed = envSchema.parse(rawEnv);
+  const trustProxy =
+    parsed.TRUST_PROXY !== undefined
+      ? parsed.TRUST_PROXY === "true"
+      : parsed.NODE_ENV === "production" || rawEnv.RENDER === "true";
+
+  return {
+    ...parsed,
+    TRUST_PROXY: trustProxy
+  };
 }
