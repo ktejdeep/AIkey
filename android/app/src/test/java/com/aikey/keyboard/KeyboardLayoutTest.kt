@@ -20,7 +20,7 @@ class KeyboardLayoutTest {
         assertTrue(flat.any { it is KeySpec.Backspace })
         assertTrue(flat.any { it is KeySpec.Space })
         assertTrue(flat.any { it is KeySpec.Enter })
-        assertTrue(flat.any { it is KeySpec.SwitchIme })
+        assertTrue(flat.any { it == KeySpec.Emoji })
     }
 
     @Test
@@ -92,6 +92,18 @@ class KeyboardLayoutTest {
         assertEquals(ShiftState.ON, state)
         state = sm.onShiftTapped(state, nowMs = 4000L)
         assertEquals(ShiftState.OFF, state)
+    }
+
+    @Test
+    fun `double tap locks from automatic capitalization and typing ends the tap sequence`() {
+        val shift = ShiftStateMachine()
+        val first = shift.onShiftTapped(ShiftState.ON, 1000)
+        assertEquals(ShiftState.OFF, first)
+        assertEquals(ShiftState.CAPS_LOCK, shift.onShiftTapped(first, 1100))
+        assertEquals(ShiftState.OFF, shift.onShiftTapped(ShiftState.CAPS_LOCK, 1200))
+        assertEquals(ShiftState.ON, shift.onShiftTapped(ShiftState.OFF, 1300))
+        assertEquals(ShiftState.OFF, shift.onCharacterCommitted(ShiftState.ON))
+        assertEquals(ShiftState.ON, shift.onShiftTapped(ShiftState.OFF, 1400))
     }
 
     @Test

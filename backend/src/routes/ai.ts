@@ -41,7 +41,7 @@ export function createAiRouter(
         const result = await aiProvider.generate(
           {
             systemInstruction:
-              "You are an inline Android keyboard assistant. Return only the requested text cleanly without conversational filler or markdown wrappers unless explicitly asked.",
+              "You are an inline Android keyboard assistant. Return only the requested text cleanly without conversational filler or markdown wrappers unless explicitly asked. If the user asks for checkboxes, a checklist, or a to-do list, format each item on its own line prefixed with '☐ ' (unless they explicitly ask for Markdown '[ ]' checkboxes).",
             userContent: prompt,
             temperature: 0.5,
             maxOutputTokens: 512

@@ -11,7 +11,8 @@ data class EditorConfiguration(
     val isMultiLine: Boolean,
     val shouldPerformImeAction: Boolean,
     val isSensitiveField: Boolean,
-    val autoCapSentences: Boolean
+    val autoCapSentences: Boolean,
+    val allowWordSuggestions: Boolean
 )
 
 object EditorInfoHelper {
@@ -24,8 +25,9 @@ object EditorInfoHelper {
                 imeAction = EditorInfo.IME_ACTION_UNSPECIFIED,
                 isMultiLine = false,
                 shouldPerformImeAction = false,
-                isSensitiveField = false,
-                autoCapSentences = true
+                isSensitiveField = true,
+                autoCapSentences = false,
+                allowWordSuggestions = false
             )
         }
 
@@ -80,7 +82,8 @@ object EditorInfoHelper {
             }
         }
 
-        val autoCapSentences = !isSensitivePassword &&
+        val sensitive = isSensitivePassword || noPersonalizedLearning
+        val autoCapSentences = !sensitive &&
             inputClass == InputType.TYPE_CLASS_TEXT &&
             variation != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS &&
             variation != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS &&
@@ -92,8 +95,12 @@ object EditorInfoHelper {
             imeAction = rawAction,
             isMultiLine = isMultiLine,
             shouldPerformImeAction = shouldPerformImeAction,
-            isSensitiveField = isSensitivePassword || noPersonalizedLearning,
-            autoCapSentences = autoCapSentences
+            isSensitiveField = sensitive,
+            autoCapSentences = autoCapSentences,
+            allowWordSuggestions = autoCapSentences &&
+                inputType and (InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE) == 0 &&
+                variation != InputType.TYPE_TEXT_VARIATION_FILTER &&
+                variation != InputType.TYPE_TEXT_VARIATION_PHONETIC
         )
     }
 }

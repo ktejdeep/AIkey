@@ -2,9 +2,8 @@ package com.aikey.keyboard.ui.keyboard
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
@@ -12,14 +11,19 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isEmpty
 import com.aikey.keyboard.command.CommandParseResult
 import com.aikey.keyboard.command.CommandSuggestion
 import com.aikey.keyboard.data.KeyboardHeight
 import com.aikey.keyboard.data.ThemeMode
 import com.aikey.keyboard.rewrite.RewritePreset
+import com.aikey.keyboard.typing.WordSuggestion
 
 sealed interface CommandToolbarState {
     data object Idle : CommandToolbarState
+    data class Words(val items: List<WordSuggestion>) : CommandToolbarState
     data class Suggestions(val items: List<CommandSuggestion>) : CommandToolbarState
     data class ActiveCommand(
         val command: CommandParseResult.ActiveCommand,
@@ -45,6 +49,8 @@ class AikeyKeyboardView(
 
     interface Listener {
         fun onCharacterKey(text: String)
+        fun onWordSuggestionClicked(choice: WordSuggestion, shift: ShiftState): Boolean
+        fun onEmojiClicked(emoji: String)
         fun onBackspace()
         fun onEnter()
         fun onSwitchIme()
@@ -62,7 +68,9 @@ class AikeyKeyboardView(
     private var mode: KeyboardMode = KeyboardMode.QWERTY
     private var shiftState: ShiftState = ShiftState.ON
     private val shiftStateMachine = ShiftStateMachine()
-    private var themeMode: ThemeMode = ThemeMode.SYSTEM
+    private var manualShift = false
+    private var alphaMode = KeyboardMode.QWERTY
+    private var themeMode: ThemeMode = ThemeMode.DARK
     private var keyboardHeight: KeyboardHeight = KeyboardHeight.NORMAL
     private var hapticEnabled: Boolean = true
     private var enterLabel: String = "↵"
@@ -71,7 +79,7 @@ class AikeyKeyboardView(
     private val stripBar = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+        setPadding(dp(4), 0, dp(4), 0)
     }
 
     private val toolbarContentScroll = HorizontalScrollView(context).apply {
@@ -84,26 +92,32 @@ class AikeyKeyboardView(
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private val settingsButton = TextView(context).apply {
-        text = "⚙"
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+    private val settingsButton = GlassButton(context).apply {
         setOnClickListener { listener.onOpenSettings() }
     }
 
-    private val switchImeStripButton = TextView(context).apply {
-        text = "🌐"
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        setPadding(dp(8), dp(4), dp(6), dp(4))
+    private val switchImeStripButton = GlassButton(context).apply {
         setOnClickListener { listener.onSwitchIme() }
     }
 
-    private val rowsContainer = LinearLayout(context).apply {
-        orientation = VERTICAL
-        setPadding(dp(4), dp(4), dp(4), dp(8))
+    private val grid = KeyGrid(context, ::handleKeyTrigger, listener::onSwitchIme)
+    private var emojiPanel: EmojiPanel? = null
+    private val words = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        visibility = GONE
+        showDividers = SHOW_DIVIDER_MIDDLE
+        repeat(3) { index ->
+            val button = GlassButton(context).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                includeFontPadding = false
+                setPadding(dp(3), 0, dp(3), 0)
+                setAutoSizeTextTypeUniformWithConfiguration(9, 16, 1, TypedValue.COMPLEX_UNIT_SP)
+                setOnClickListener { acceptWord(index) }
+            }
+            addView(button, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        }
     }
-
-    private val activeButtons = mutableListOf<KeyButton>()
 
     init {
         orientation = VERTICAL
@@ -119,11 +133,85 @@ class AikeyKeyboardView(
             )
         )
         stripBar.addView(toolbarContentScroll)
-        stripBar.addView(switchImeStripButton)
-        stripBar.addView(settingsButton)
-        addView(stripBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
-        addView(rowsContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        rebuildKeys()
+        stripBar.addView(words, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        stripBar.addView(switchImeStripButton, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
+        stripBar.addView(settingsButton, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
+        addView(stripBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
+        addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(2), dp(3), dp(2), dp(8))
+        })
+        // Decor may already have fitted the nav bar. Use only the remaining
+        // insets delivered here, never the IME's own height or root insets.
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            setPadding(safe.left, 0, safe.right, safe.bottom)
+            insets
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && w != oldw) background = currentPalette().backdrop(w)
+    }
+
+    private fun styleToolbar(colors: KeyboardPalette) {
+        stripBar.background = colors.toolbar()
+        switchImeStripButton.style(colors, null, KeyIcon.GLOBE)
+        settingsButton.style(colors, null, KeyIcon.SETTINGS)
+        val line = if (colors.dark) 0x30CFE6FF else 0x35102848
+        words.dividerDrawable = object : ColorDrawable(line) {
+            override fun getIntrinsicWidth() = dp(1).coerceAtLeast(1)
+        }
+        words.dividerPadding = dp(14)
+        for (i in 0 until words.childCount) {
+            val button = words.getChildAt(i) as GlassButton
+            button.style(colors, null)
+            if (i == 0) {
+                button.setTextColor(colors.emphasis)
+                button.typeface = Typeface.create("sans-serif-medium", 0)
+            }
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val config = resources.configuration
+        val screenHeight = dp(config.screenHeightDp)
+        val parentHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            screenHeight
+        } else {
+            MeasureSpec.getSize(heightMeasureSpec)
+        }
+        val params = grid.layoutParams as LayoutParams
+        val chromeHeight = stripBar.layoutParams.height + params.topMargin + params.bottomMargin
+        // A wrap-content IME can be measured again with its own height as
+        // the parent limit. Apply the screen fraction only once.
+        params.height = KeyGeometry.gridHeight(
+            usableHeight = screenHeight - paddingBottom,
+            chromeHeight = chromeHeight,
+            rowCount = KeyboardLayouts.rowsFor(mode).size,
+            preferredKeyDp = keyboardHeight.keyHeightDp,
+            density = resources.displayMetrics.density,
+            landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        ).coerceAtMost((parentHeight - paddingBottom - chromeHeight).coerceAtLeast(0))
+        emojiPanel?.layoutParams?.height = params.height + chromeHeight
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    fun resetForEditor() {
+        closeEmojiPanel()
+        alphaMode = KeyboardMode.QWERTY
+        resetManualShift()
+    }
+
+    fun acceptsAutoShift() = !manualShift && shiftState != ShiftState.CAPS_LOCK
+
+    fun updateFromEditor(autoShift: ShiftState?, toolbar: CommandToolbarState) {
+        updateState(
+            shiftState = if (autoShift != null && acceptsAutoShift()) autoShift else shiftState,
+            toolbarState = toolbar
+        )
     }
 
     fun updateState(
@@ -134,9 +222,16 @@ class AikeyKeyboardView(
         keyboardHeight: KeyboardHeight = this.keyboardHeight,
         hapticEnabled: Boolean = this.hapticEnabled,
         toolbarState: CommandToolbarState = this.toolbarState,
-        forceRebuild: Boolean = false
+        refreshConfiguration: Boolean = false
     ) {
-        val layoutChanged = forceRebuild || this.mode != mode || this.keyboardHeight != keyboardHeight
+        val layoutChanged = grid.isEmpty() || this.mode != mode
+        val paletteChanged = grid.isEmpty() || refreshConfiguration || this.themeMode != themeMode
+        val shiftChanged = this.shiftState != shiftState
+        val enterChanged = this.enterLabel != enterLabel
+        val toolbarChanged = !sameToolbar(this.toolbarState, toolbarState) ||
+            (layoutChanged && toolbarState == CommandToolbarState.Idle)
+        if (this.keyboardHeight != keyboardHeight || refreshConfiguration) requestLayout()
+        if (mode.isAlphabetic) alphaMode = mode
         this.mode = mode
         this.shiftState = shiftState
         this.enterLabel = enterLabel
@@ -145,16 +240,74 @@ class AikeyKeyboardView(
         this.hapticEnabled = hapticEnabled
         this.toolbarState = toolbarState
 
-        if (layoutChanged) {
-            rebuildKeys()
-        } else {
-            refreshLabelsAndTheme()
+        grid.hapticEnabled = hapticEnabled
+        if (layoutChanged) grid.setMode(mode)
+        if (layoutChanged || paletteChanged || shiftChanged || enterChanged) {
+            val palette = currentPalette()
+            if (paletteChanged) {
+                if (width > 0) background = palette.backdrop(width)
+                styleToolbar(palette)
+            }
+            for (i in 0 until grid.childCount) {
+                val spec = grid.cell(i).spec
+                val button = grid.button(i)
+                if (layoutChanged || paletteChanged || (enterChanged && spec is KeySpec.Enter) ||
+                    (shiftChanged && spec is KeySpec.Shift)
+                ) {
+                    button.bind(
+                        spec, resolveButtonText(spec), palette,
+                        shiftActive = spec is KeySpec.Shift && shiftState != ShiftState.OFF
+                    )
+                } else if (shiftChanged && spec is KeySpec.Character && spec.primary != spec.shifted) {
+                    button.text = spec.resolveLabel(shiftState)
+                }
+            }
         }
-        renderToolbar()
+        if (paletteChanged) emojiPanel?.applyPalette(currentPalette())
+        if (paletteChanged || toolbarChanged || (shiftChanged && toolbarState is CommandToolbarState.Words)) {
+            renderToolbar()
+        }
     }
 
-    fun cancelAllPendingTouches() {
-        activeButtons.forEach { it.cancelPendingCallbacks() }
+    // Run reads the current editor contents. Changes to an invisible argument
+    // don't require replacing the Run button underneath a finger.
+    private fun sameToolbar(old: CommandToolbarState, new: CommandToolbarState): Boolean =
+        if (old is CommandToolbarState.ActiveCommand && new is CommandToolbarState.ActiveCommand) {
+            old.command.triggerUsed == new.command.triggerUsed &&
+                old.previewHint == new.previewHint && old.canRun == new.canRun
+        } else old == new
+
+    fun cancelAllPendingTouches() = grid.cancelTouches()
+
+    private fun acceptWord(index: Int) {
+        val state = toolbarState as? CommandToolbarState.Words ?: return
+        val choice = state.items.getOrNull(index) ?: return
+        if (listener.onWordSuggestionClicked(choice, shiftState)) {
+            manualShift = false
+            updateState(shiftState = shiftStateMachine.onCharacterCommitted(shiftState))
+        }
+    }
+
+    private fun openEmojiPanel() {
+        cancelAllPendingTouches()
+        val panel = emojiPanel ?: EmojiPanel(
+            context, listener::onEmojiClicked, listener::onBackspace, ::closeEmojiPanel
+        ).also {
+            emojiPanel = it
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        panel.open(mode, currentPalette())
+        stripBar.visibility = GONE
+        grid.visibility = GONE
+        panel.visibility = VISIBLE
+    }
+
+    fun closeEmojiPanel() {
+        val panel = emojiPanel ?: return
+        panel.close()
+        panel.visibility = GONE
+        grid.visibility = VISIBLE
+        stripBar.visibility = VISIBLE
     }
 
     private fun currentPalette(): KeyboardPalette {
@@ -169,14 +322,6 @@ class AikeyKeyboardView(
         return if (isDark) KeyboardPalette.Dark else KeyboardPalette.Light
     }
 
-    private fun computeKeyHeightPx(rowCount: Int): Int {
-        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val baseDp = keyboardHeight.keyHeightDp
-        val rowScale = if (rowCount >= 5) 0.88f else 1f
-        val orientationScale = if (isLandscape) 0.78f else 1f
-        return dp((baseDp * rowScale * orientationScale).toInt().coerceAtLeast(32))
-    }
-
     private fun modeBadge(): String = when (mode) {
         KeyboardMode.QWERTY -> "AIKEY"
         KeyboardMode.QWERTY_EMAIL -> "AIKEY • EMAIL"
@@ -189,12 +334,20 @@ class AikeyKeyboardView(
 
     private fun renderToolbar() {
         val palette = currentPalette()
-        toolbarContentRow.removeAllViews()
-        stripBar.setBackgroundColor(palette.toolbarBackground)
-        settingsButton.setTextColor(palette.toolbarText)
-        switchImeStripButton.setTextColor(palette.toolbarText)
-
+        val showWords = toolbarState is CommandToolbarState.Words
+        toolbarContentScroll.visibility = if (showWords) GONE else VISIBLE
+        words.visibility = if (showWords) VISIBLE else GONE
+        if (!toolbarContentRow.isEmpty()) toolbarContentRow.removeAllViews()
         when (val state = toolbarState) {
+            is CommandToolbarState.Words -> {
+                for (i in 0 until words.childCount) {
+                    val button = words.getChildAt(i) as TextView
+                    val label = state.items.getOrNull(i)?.label(shiftState)
+                    button.visibility = if (label == null) GONE else VISIBLE
+                    if (button.text != label) button.text = label
+                }
+            }
+
             is CommandToolbarState.Idle -> {
                 toolbarContentRow.addView(createToolbarLabel(modeBadge(), palette.toolbarText, bold = true))
             }
@@ -204,9 +357,7 @@ class AikeyKeyboardView(
                     toolbarContentRow.addView(
                         createToolbarChip(
                             label = suggestion.trigger,
-                            bgColor = palette.keyNormal,
-                            textColor = palette.keyText,
-                            borderColor = palette.keyBorder
+                            tone = palette.chip
                         ) {
                             listener.onCommandSuggestionClicked(suggestion)
                         }
@@ -223,9 +374,7 @@ class AikeyKeyboardView(
                     toolbarContentRow.addView(
                         createToolbarChip(
                             label = "Run",
-                            bgColor = palette.keyAccent,
-                            textColor = palette.keyAccentText,
-                            borderColor = palette.keyAccent
+                            tone = palette.accent
                         ) {
                             listener.onRunCommandClicked()
                         }
@@ -238,9 +387,7 @@ class AikeyKeyboardView(
                     toolbarContentRow.addView(
                         createToolbarChip(
                             label = preset.chipLabel,
-                            bgColor = palette.keyNormal,
-                            textColor = palette.keyText,
-                            borderColor = palette.keyBorder
+                            tone = palette.chip
                         ) {
                             listener.onRewritePresetClicked(preset)
                         }
@@ -255,9 +402,7 @@ class AikeyKeyboardView(
                     toolbarContentRow.addView(
                         createToolbarChip(
                             label = "Run",
-                            bgColor = palette.keyAccent,
-                            textColor = palette.keyAccentText,
-                            borderColor = palette.keyAccent
+                            tone = palette.accent
                         ) {
                             listener.onRunCustomRewriteClicked()
                         }
@@ -266,9 +411,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = "✕",
-                        bgColor = palette.keyFunctional,
-                        textColor = palette.keyText,
-                        borderColor = palette.keyBorder
+                        tone = palette.chip
                     ) {
                         listener.onDismissNoticeClicked()
                     }
@@ -280,9 +423,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = "Undo",
-                        bgColor = palette.keyFunctional,
-                        textColor = palette.keyText,
-                        borderColor = palette.keyBorder
+                        tone = palette.chip
                     ) {
                         listener.onUndoCalcClicked()
                     }
@@ -294,9 +435,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = "Cancel",
-                        bgColor = palette.keyFunctional,
-                        textColor = palette.keyText,
-                        borderColor = palette.keyBorder
+                        tone = palette.chip
                     ) {
                         listener.onCancelAiClicked()
                     }
@@ -310,9 +449,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = state.primaryActionLabel,
-                        bgColor = palette.keyAccent,
-                        textColor = palette.keyAccentText,
-                        borderColor = palette.keyAccent
+                        tone = palette.accent
                     ) {
                         listener.onInsertPreviewClicked()
                     }
@@ -320,9 +457,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = "✕",
-                        bgColor = palette.keyFunctional,
-                        textColor = palette.keyText,
-                        borderColor = palette.keyBorder
+                        tone = palette.chip
                     ) {
                         listener.onDismissNoticeClicked()
                     }
@@ -334,9 +469,7 @@ class AikeyKeyboardView(
                 toolbarContentRow.addView(
                     createToolbarChip(
                         label = "✕",
-                        bgColor = palette.keyFunctional,
-                        textColor = palette.keyText,
-                        borderColor = palette.keyBorder
+                        tone = palette.chip
                     ) {
                         listener.onDismissNoticeClicked()
                     }
@@ -357,97 +490,18 @@ class AikeyKeyboardView(
 
     private fun createToolbarChip(
         label: String,
-        bgColor: Int,
-        textColor: Int,
-        borderColor: Int,
+        tone: GlassTone,
         onClick: () -> Unit
-    ): TextView = TextView(context).apply {
+    ): TextView = GlassButton(context).apply {
         text = label
-        setTextColor(textColor)
-        typeface = Typeface.DEFAULT_BOLD
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setPadding(dp(10), dp(4), dp(10), dp(4))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(bgColor)
-            setStroke(1, borderColor)
-        }
-        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
-        }
+        typeface = Typeface.create("sans-serif-medium", 0)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        gravity = Gravity.CENTER
+        minWidth = dp(44)
+        setPadding(dp(13), 0, dp(13), 0)
+        style(currentPalette(), tone, if (label == "✕") KeyIcon.CLOSE else null)
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
         setOnClickListener { onClick() }
-    }
-
-    private fun rebuildKeys() {
-        cancelAllPendingTouches()
-        activeButtons.clear()
-        rowsContainer.removeAllViews()
-
-        val palette = currentPalette()
-        setBackgroundColor(palette.background)
-
-        val rows = KeyboardLayouts.rowsFor(mode)
-        val keyHeight = computeKeyHeightPx(rows.size)
-        val keyMarginH = dp(3)
-        val rowMarginV = dp(3)
-
-        rows.forEach { rowSpecs ->
-            val rowLayout = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER
-            }
-            val isMiddleAlphaRow = mode.isAlphabetic && rowSpecs.size == 9
-            if (isMiddleAlphaRow) {
-                rowLayout.setPadding(dp(16), 0, dp(16), 0)
-            }
-
-            rowSpecs.forEach { spec ->
-                val isAccent = spec is KeySpec.Enter
-                val button = KeyButton(context, spec, isAccent = isAccent).apply {
-                    hapticEnabled = this@AikeyKeyboardView.hapticEnabled
-                    tag = spec
-                    text = resolveButtonText(spec)
-                    applyPalette(palette, isShiftActive = spec is KeySpec.Shift && shiftState != ShiftState.OFF)
-                    setListeners(
-                        onTrigger = { handleKeyTrigger(it) },
-                        onLongPress = if (spec is KeySpec.Space) {
-                            {
-                                listener.onSwitchIme()
-                                true
-                            }
-                        } else null
-                    )
-                }
-                activeButtons.add(button)
-
-                val lp = LayoutParams(0, keyHeight, spec.weight).apply {
-                    setMargins(keyMarginH, rowMarginV, keyMarginH, rowMarginV)
-                }
-                rowLayout.addView(button, lp)
-            }
-
-            rowsContainer.addView(
-                rowLayout,
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            )
-        }
-        renderToolbar()
-    }
-
-    private fun refreshLabelsAndTheme() {
-        val palette = currentPalette()
-        setBackgroundColor(palette.background)
-
-        activeButtons.forEach { button ->
-            val spec = button.tag as? KeySpec ?: return@forEach
-            button.hapticEnabled = hapticEnabled
-            button.text = resolveButtonText(spec)
-            button.applyPalette(
-                palette = palette,
-                isShiftActive = spec is KeySpec.Shift && shiftState != ShiftState.OFF
-            )
-        }
-        renderToolbar()
     }
 
     private fun resolveButtonText(spec: KeySpec): String = when (spec) {
@@ -460,6 +514,7 @@ class AikeyKeyboardView(
         is KeySpec.Backspace -> "⌫"
         is KeySpec.ModeSwitch -> spec.label
         is KeySpec.SwitchIme -> "🌐"
+        KeySpec.Emoji -> "😊"
         is KeySpec.Space -> "AIKEY"
         is KeySpec.Enter -> enterLabel
     }
@@ -467,30 +522,42 @@ class AikeyKeyboardView(
     private fun handleKeyTrigger(spec: KeySpec) {
         when (spec) {
             is KeySpec.Character -> {
+                manualShift = false
                 val out = spec.resolveLabel(shiftState)
                 listener.onCharacterKey(out)
                 if (mode.isAlphabetic) {
                     val nextShift = shiftStateMachine.onCharacterCommitted(shiftState)
                     if (nextShift != shiftState) {
-                        shiftState = nextShift
-                        refreshLabelsAndTheme()
+                        updateState(shiftState = nextShift)
                     }
                 }
             }
             is KeySpec.Shift -> {
-                shiftState = shiftStateMachine.onShiftTapped(shiftState, SystemClock.uptimeMillis())
-                refreshLabelsAndTheme()
+                manualShift = true
+                updateState(shiftState = shiftStateMachine.onShiftTapped(shiftState, SystemClock.uptimeMillis()))
             }
             is KeySpec.Backspace -> listener.onBackspace()
             is KeySpec.ModeSwitch -> {
-                mode = spec.targetMode
                 shiftStateMachine.resetTapHistory()
-                rebuildKeys()
+                val target = if (spec.targetMode == KeyboardMode.QWERTY) alphaMode else spec.targetMode
+                updateState(mode = target)
             }
             is KeySpec.SwitchIme -> listener.onSwitchIme()
-            is KeySpec.Space -> listener.onCharacterKey(" ")
-            is KeySpec.Enter -> listener.onEnter()
+            KeySpec.Emoji -> openEmojiPanel()
+            is KeySpec.Space -> {
+                resetManualShift()
+                listener.onCharacterKey(" ")
+            }
+            is KeySpec.Enter -> {
+                resetManualShift()
+                listener.onEnter()
+            }
         }
+    }
+
+    private fun resetManualShift() {
+        manualShift = false
+        shiftStateMachine.resetTapHistory()
     }
 
     private fun dp(value: Int): Int =

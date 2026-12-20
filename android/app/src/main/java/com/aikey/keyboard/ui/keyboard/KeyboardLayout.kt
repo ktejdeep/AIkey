@@ -24,17 +24,18 @@ class ShiftStateMachine(private val doubleTapWindowMs: Long = 350L) {
 
     fun onShiftTapped(current: ShiftState, nowMs: Long): ShiftState {
         val isDoubleTap = lastShiftTapTimeMs >= 0L && (nowMs - lastShiftTapTimeMs) <= doubleTapWindowMs
-        lastShiftTapTimeMs = nowMs
-
-        return when (current) {
-            ShiftState.OFF -> ShiftState.ON
-            ShiftState.ON -> if (isDoubleTap) ShiftState.CAPS_LOCK else ShiftState.OFF
-            ShiftState.CAPS_LOCK -> ShiftState.OFF
+        if (current == ShiftState.CAPS_LOCK || isDoubleTap) {
+            resetTapHistory()
+            return if (current == ShiftState.CAPS_LOCK) ShiftState.OFF else ShiftState.CAPS_LOCK
         }
+        lastShiftTapTimeMs = nowMs
+        return if (current == ShiftState.OFF) ShiftState.ON else ShiftState.OFF
     }
 
-    fun onCharacterCommitted(current: ShiftState): ShiftState =
-        if (current == ShiftState.ON) ShiftState.OFF else current
+    fun onCharacterCommitted(current: ShiftState): ShiftState {
+        resetTapHistory()
+        return if (current == ShiftState.ON) ShiftState.OFF else current
+    }
 
     fun resetTapHistory() {
         lastShiftTapTimeMs = -1L
@@ -75,11 +76,16 @@ sealed interface KeySpec {
         override val isFunctional: Boolean = true
     }
 
-    data class Space(override val weight: Float = 4.5f) : KeySpec {
+    data object Emoji : KeySpec {
+        override val weight: Float = 1f
+        override val isFunctional: Boolean = true
+    }
+
+    data class Space(override val weight: Float = 4.35f) : KeySpec {
         override val isFunctional: Boolean = false
     }
 
-    data class Enter(override val weight: Float = 1.8f) : KeySpec {
+    data class Enter(override val weight: Float = 1.9f) : KeySpec {
         override val isFunctional: Boolean = true
     }
 }
@@ -97,18 +103,21 @@ object KeyboardLayouts {
         add(KeySpec.Backspace(weight = 1.5f))
     }
 
+    private fun bottomRow(left: String, right: String, abc: Boolean = false) = listOf(
+        if (abc) KeySpec.ModeSwitch(KeyboardMode.QWERTY, "ABC")
+        else KeySpec.ModeSwitch(KeyboardMode.SYMBOLS, "?123"),
+        KeySpec.Character(left, weight = 0.925f),
+        KeySpec.Emoji,
+        KeySpec.Space(),
+        KeySpec.Character(right, weight = 0.925f),
+        KeySpec.Enter()
+    )
+
     val qwertyRows: List<List<KeySpec>> = listOf(
         alphaTopRow,
         alphaMidRow,
         alphaThirdRow,
-        listOf(
-            KeySpec.ModeSwitch(KeyboardMode.SYMBOLS, "?123", weight = 1.4f),
-            KeySpec.Character(",", ",", weight = 1f),
-            KeySpec.SwitchIme(weight = 1.1f),
-            KeySpec.Space(weight = 4.2f),
-            KeySpec.Character(".", ".", weight = 1f),
-            KeySpec.Enter(weight = 1.8f)
-        )
+        bottomRow(",", ".")
     )
 
     val emailRows: List<List<KeySpec>> = listOf(
@@ -117,12 +126,12 @@ object KeyboardLayouts {
         alphaThirdRow,
         listOf(
             KeySpec.ModeSwitch(KeyboardMode.SYMBOLS, "?123", weight = 1.4f),
-            KeySpec.Character("@", "@", weight = 1.1f),
-            KeySpec.SwitchIme(weight = 1.0f),
-            KeySpec.Space(weight = 3.2f),
+            KeySpec.Character("@", "@"),
+            KeySpec.Emoji,
+            KeySpec.Space(weight = 3.25f),
             KeySpec.Character(".", ".", weight = 0.9f),
-            KeySpec.Character(".com", ".com", weight = 1.2f),
-            KeySpec.Enter(weight = 1.7f)
+            KeySpec.Character(".com", ".com", weight = 1.25f),
+            KeySpec.Enter(weight = 1.8f)
         )
     )
 
@@ -132,12 +141,12 @@ object KeyboardLayouts {
         alphaThirdRow,
         listOf(
             KeySpec.ModeSwitch(KeyboardMode.SYMBOLS, "?123", weight = 1.4f),
-            KeySpec.Character("/", "/", weight = 1.1f),
-            KeySpec.SwitchIme(weight = 1.0f),
-            KeySpec.Space(weight = 3.2f),
+            KeySpec.Character("/", "/"),
+            KeySpec.Emoji,
+            KeySpec.Space(weight = 3.25f),
             KeySpec.Character(".", ".", weight = 0.9f),
-            KeySpec.Character(".com", ".com", weight = 1.2f),
-            KeySpec.Enter(weight = 1.7f)
+            KeySpec.Character(".com", ".com", weight = 1.25f),
+            KeySpec.Enter(weight = 1.8f)
         )
     )
 
@@ -149,14 +158,7 @@ object KeyboardLayouts {
             addAll(charRow("*", "\"", "'", ":", ";", "!", "?"))
             add(KeySpec.Backspace(weight = 1.5f))
         },
-        listOf(
-            KeySpec.ModeSwitch(KeyboardMode.QWERTY, "ABC", weight = 1.4f),
-            KeySpec.Character(",", ",", weight = 1f),
-            KeySpec.SwitchIme(weight = 1.1f),
-            KeySpec.Space(weight = 4.2f),
-            KeySpec.Character(".", ".", weight = 1f),
-            KeySpec.Enter(weight = 1.8f)
-        )
+        bottomRow(",", ".", abc = true)
     )
 
     val symbolMoreRows: List<List<KeySpec>> = listOf(
@@ -167,14 +169,7 @@ object KeyboardLayouts {
             addAll(charRow("%", "©", "®", "™", "✓", "[", "]"))
             add(KeySpec.Backspace(weight = 1.5f))
         },
-        listOf(
-            KeySpec.ModeSwitch(KeyboardMode.QWERTY, "ABC", weight = 1.4f),
-            KeySpec.Character("<", "<", weight = 1f),
-            KeySpec.SwitchIme(weight = 1.1f),
-            KeySpec.Space(weight = 4.2f),
-            KeySpec.Character(">", ">", weight = 1f),
-            KeySpec.Enter(weight = 1.8f)
-        )
+        bottomRow("<", ">", abc = true)
     )
 
     val numberPadRows: List<List<KeySpec>> = listOf(

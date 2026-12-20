@@ -97,6 +97,9 @@ class MainActivity : ComponentActivity() {
                     onHapticChange = { enabled ->
                         lifecycleScopeLaunch { preferences.setHapticFeedback(enabled) }
                     },
+                    onAutocorrectChange = { enabled ->
+                        lifecycleScopeLaunch { preferences.setAutocorrect(enabled) }
+                    },
                     onBackendUrlChange = { url ->
                         lifecycleScopeLaunch { preferences.setBackendUrl(url) }
                     }
@@ -141,6 +144,7 @@ private fun AikeyOnboardingAndSettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onKeyboardHeightChange: (KeyboardHeight) -> Unit,
     onHapticChange: (Boolean) -> Unit,
+    onAutocorrectChange: (Boolean) -> Unit,
     onBackendUrlChange: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -376,6 +380,20 @@ private fun AikeyOnboardingAndSettingsScreen(
                             onCheckedChange = onHapticChange
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Offline autocorrect", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Correct common English typos after a space or punctuation. Tap Backspace to undo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = settings.autocorrect, onCheckedChange = onAutocorrectChange)
+                    }
                 }
             }
 
@@ -441,7 +459,7 @@ private fun AikeyOnboardingAndSettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "AIKEY never logs ordinary keystrokes, never monitors background text, and disables AI features in password and sensitive input fields. Phase 1 runs 100% locally with no network access.",
+                            text = "Typing, suggestions and autocorrect stay on this device. AIKEY does not log keystrokes. Predictions and AI features are disabled in sensitive fields.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

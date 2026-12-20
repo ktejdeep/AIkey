@@ -26,6 +26,8 @@ import com.aikey.keyboard.rewrite.RewritePreset
 import com.aikey.keyboard.rewrite.SelectionContextCapture
 import com.aikey.keyboard.rewrite.SelectionSnapshot
 import com.aikey.keyboard.settings.MainActivity
+import com.aikey.keyboard.typing.LocalTyping
+import com.aikey.keyboard.typing.WordSuggestion
 import com.aikey.keyboard.ui.keyboard.AikeyKeyboardView
 import com.aikey.keyboard.ui.keyboard.CommandToolbarState
 import com.aikey.keyboard.ui.keyboard.ShiftState
@@ -57,6 +59,8 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
     private var keyboardView: AikeyKeyboardView? = null
     private var currentSettings: AikeySettings = AikeySettings()
     private var currentEditorConfig: EditorConfiguration = EditorInfoHelper.inspect(null)
+    private var boundEditorConfig: EditorConfiguration? = null
+    private val typing = LocalTyping()
 
     private var editorSessionId: Long = 0L
     private var currentSelStart: Int = -1
@@ -70,6 +74,31 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
 
     private var customRewriteSnapshot: SelectionSnapshot? = null
     private var customRewriteBuffer: String = ""
+
+    // InputConnection reads can cross processes. Coalesce local edits and
+    // their selection notifications without delaying commitText or deletion.
+    private var refreshPending = false
+    private val refreshEditor = Runnable {
+        refreshPending = false
+        val view = keyboardView ?: return@Runnable
+        val autoShift = if (currentSelStart == currentSelEnd && view.acceptsAutoShift()) {
+            resolveInitialShiftState()
+        } else null
+        view.updateFromEditor(autoShift, computeToolbarState())
+    }
+
+    private fun scheduleEditorRefresh() {
+        val view = keyboardView ?: return
+        if (refreshPending || !view.isAttachedToWindow || !isInputViewShown) return
+        refreshPending = true
+        view.postOnAnimation(refreshEditor)
+    }
+
+    private fun cancelViewWork() {
+        keyboardView?.cancelAllPendingTouches()
+        keyboardView?.removeCallbacks(refreshEditor)
+        refreshPending = false
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -91,25 +120,37 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         }
     }
 
+    // Keep the app's editor visible. The framework reports the measured
+    // input frame (including our bottom inset) to the app in onComputeInsets.
+    override fun onEvaluateFullscreenMode() = false
+
     override fun onCreateInputView(): View {
+        cancelViewWork()
+        boundEditorConfig = null
         return AikeyKeyboardView(this, this).also { view ->
             keyboardView = view
+            // Populate the grid before its first measure. Read editor state
+            // once the connection is active in onStartInputView.
             view.updateState(
                 mode = currentEditorConfig.initialMode,
-                shiftState = resolveInitialShiftState(),
                 enterLabel = currentEditorConfig.enterLabel,
                 themeMode = currentSettings.themeMode,
                 keyboardHeight = currentSettings.keyboardHeight,
-                hapticEnabled = currentSettings.hapticFeedback,
-                toolbarState = computeToolbarState()
+                hapticEnabled = currentSettings.hapticFeedback
             )
         }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        val wasSensitive = currentEditorConfig.isSensitiveField
         currentEditorConfig = EditorInfoHelper.inspect(attribute)
-        if (!restarting) {
+        typing.reset()
+        if (!restarting || wasSensitive != currentEditorConfig.isSensitiveField) {
+            cancelViewWork()
+            keyboardView?.resetForEditor()
+            keyboardView?.updateState(toolbarState = CommandToolbarState.Idle)
+            boundEditorConfig = null
             editorSessionId++
             currentSelStart = attribute?.initialSelStart ?: -1
             currentSelEnd = attribute?.initialSelEnd ?: -1
@@ -124,7 +165,16 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         currentEditorConfig = EditorInfoHelper.inspect(info)
-        keyboardView?.updateState(
+        val view = keyboardView ?: return
+        // Some editors restart input after an edit. Keep the current symbol
+        // page and manual Shift state when the field hasn't changed.
+        if (restarting && boundEditorConfig == currentEditorConfig) {
+            scheduleEditorRefresh()
+            return
+        }
+        boundEditorConfig = currentEditorConfig
+        view.resetForEditor()
+        view.updateState(
             mode = currentEditorConfig.initialMode,
             shiftState = resolveInitialShiftState(),
             enterLabel = currentEditorConfig.enterLabel,
@@ -148,39 +198,35 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         )
         currentSelStart = newSelStart
         currentSelEnd = newSelEnd
+        typing.selectionChanged(newSelStart, newSelEnd)
 
-        val capsShift = if (currentEditorConfig.autoCapSentences && newSelStart == newSelEnd) {
-            val capsMode = currentInputConnection?.getCursorCapsMode(
-                currentInputEditorInfo?.inputType ?: 0
-            ) ?: 0
-            if (capsMode != 0) ShiftState.ON else null
-        } else null
-
-        keyboardView?.updateState(
-            shiftState = capsShift ?: ShiftState.OFF,
-            toolbarState = computeToolbarState()
-        )
+        scheduleEditorRefresh()
     }
 
     override fun onWindowHidden() {
-        keyboardView?.cancelAllPendingTouches()
+        typing.reset()
+        keyboardView?.closeEmojiPanel()
+        cancelViewWork()
         cancelActiveAiJob()
         super.onWindowHidden()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        cancelViewWork()
         super.onConfigurationChanged(newConfig)
-        keyboardView?.updateState(forceRebuild = true)
+        keyboardView?.updateState(refreshConfiguration = true)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        keyboardView?.cancelAllPendingTouches()
+        typing.reset()
+        keyboardView?.closeEmojiPanel()
+        cancelViewWork()
         cancelActiveAiJob()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
-        keyboardView?.cancelAllPendingTouches()
+        cancelViewWork()
         cancelActiveAiJob()
         serviceScope.cancel()
         super.onDestroy()
@@ -188,7 +234,7 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
 
     override fun onCharacterKey(text: String) {
         if (customRewriteSnapshot != null) {
-            if (customRewriteBuffer.length < 300) {
+            if (customRewriteBuffer.length + text.length <= 300) {
                 customRewriteBuffer += text
                 keyboardView?.updateState(toolbarState = computeToolbarState())
             }
@@ -198,13 +244,16 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         val ic = currentInputConnection ?: return
         activeNotice = null
 
-        if (text == " " && !currentEditorConfig.isSensitiveField) {
-            val before = ic.getTextBeforeCursor(CommandParser.MAX_LOOKBACK_CHARS, 0)
+        val before = if (text == " " && !currentEditorConfig.isSensitiveField) {
+            ic.getTextBeforeCursor(CommandParser.MAX_LOOKBACK_CHARS, 0)
+        } else null
+        if (before != null) {
             val parsed = CommandParser.parse(before)
             if (parsed is CommandParseResult.ActiveCommand && parsed.type == CommandType.CALC) {
                 val result = LocalCalculator.evaluate(parsed.argument)
                 if (result is CalcResult.Success) {
                     val replacement = "${result.formatted} "
+                    typing.reset()
                     ic.beginBatchEdit()
                     ic.deleteSurroundingText(parsed.replaceLength, 0)
                     ic.commitText(replacement, 1)
@@ -221,14 +270,42 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         }
 
         lastUndo = null
-        ic.commitText(text, 1)
-        keyboardView?.updateState(toolbarState = computeToolbarState())
+        typing.type(ic, currentEditorConfig, text, mayAutocorrect(), currentSelStart, before)
+        scheduleEditorRefresh()
+    }
+
+    private fun mayAutocorrect() = currentSettings.autocorrect && currentSelStart == currentSelEnd &&
+        activeLoadingLabel == null && activePreview == null && customRewriteSnapshot == null
+
+    override fun onWordSuggestionClicked(choice: WordSuggestion, shift: ShiftState): Boolean {
+        if (!currentEditorConfig.allowWordSuggestions || currentSelStart != currentSelEnd ||
+            customRewriteSnapshot != null || activePreview != null || activeLoadingLabel != null ||
+            activeNotice != null || lastUndo != null
+        ) return false
+        val ic = currentInputConnection ?: return false
+        val applied = typing.accept(ic, currentEditorConfig, currentSelStart, choice, shift)
+        scheduleEditorRefresh()
+        return applied
+    }
+
+    override fun onEmojiClicked(emoji: String) {
+        if (customRewriteSnapshot != null) {
+            onCharacterKey(emoji)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        activeNotice = null
+        lastUndo = null
+        typing.insertEmoji(ic, emoji)
+        scheduleEditorRefresh()
     }
 
     override fun onBackspace() {
         if (customRewriteSnapshot != null) {
             if (customRewriteBuffer.isNotEmpty()) {
-                customRewriteBuffer = customRewriteBuffer.dropLast(1)
+                val count = if (customRewriteBuffer.endsWith('\uFE0F') && customRewriteBuffer.length > 1) 2 else 1
+                val end = customRewriteBuffer.offsetByCodePoints(customRewriteBuffer.length, -count)
+                customRewriteBuffer = customRewriteBuffer.substring(0, end)
                 keyboardView?.updateState(toolbarState = computeToolbarState())
             }
             return
@@ -238,16 +315,14 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         activeNotice = null
         lastUndo = null
 
-        val selected = ic.getSelectedText(0)
-        if (!TextUtils.isEmpty(selected)) {
+        val mayHaveSelection = currentSelStart < 0 || currentSelStart != currentSelEnd
+        if (mayHaveSelection && !TextUtils.isEmpty(ic.getSelectedText(0))) {
+            typing.reset()
             ic.commitText("", 1)
-        } else {
-            val deleted = ic.deleteSurroundingText(1, 0)
-            if (!deleted) {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            }
+        } else if (!typing.deletePrevious(ic, currentEditorConfig)) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         }
-        keyboardView?.updateState(toolbarState = computeToolbarState())
+        scheduleEditorRefresh()
     }
 
     override fun onEnter() {
@@ -260,11 +335,14 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
         if (currentEditorConfig.shouldPerformImeAction &&
             ic.performEditorAction(currentEditorConfig.imeAction)
         ) {
+            typing.reset()
             return
         }
         if (currentEditorConfig.isMultiLine) {
-            ic.commitText("\n", 1)
+            typing.type(ic, currentEditorConfig, "\n", mayAutocorrect(), currentSelStart)
+            scheduleEditorRefresh()
         } else {
+            typing.reset()
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         }
     }
@@ -376,7 +454,7 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
                 launchAiRequest(
                     loadingLabel = "Answering…",
                     request = AiCommandRequest.Answer(question),
-                    replaceCommand = null
+                    replaceCommand = parsed
                 )
             }
         }
@@ -576,7 +654,10 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
 
         val before = currentInputConnection?.getTextBeforeCursor(CommandParser.MAX_LOOKBACK_CHARS, 0)
         return when (val parsed = CommandParser.parse(before)) {
-            is CommandParseResult.None -> CommandToolbarState.Idle
+            is CommandParseResult.None -> {
+                val words = typing.suggestions(currentEditorConfig, before)
+                if (words.isEmpty()) CommandToolbarState.Idle else CommandToolbarState.Words(words)
+            }
             is CommandParseResult.Autocomplete -> CommandToolbarState.Suggestions(parsed.suggestions)
             is CommandParseResult.ActiveCommand -> {
                 val hint = if (parsed.type == CommandType.CALC && parsed.argument.isNotBlank()) {
@@ -595,9 +676,11 @@ class AikeyInputMethodService : InputMethodService(), AikeyKeyboardView.Listener
 
     private fun resolveInitialShiftState(): ShiftState {
         if (!currentEditorConfig.autoCapSentences) return ShiftState.OFF
-        val capsMode = currentInputConnection?.getCursorCapsMode(
-            currentInputEditorInfo?.inputType ?: 0
-        ) ?: 0
+        val requested = (currentInputEditorInfo?.inputType ?: 0) and (
+            TextUtils.CAP_MODE_CHARACTERS or TextUtils.CAP_MODE_WORDS or TextUtils.CAP_MODE_SENTENCES
+        )
+        if (requested == 0) return ShiftState.OFF
+        val capsMode = currentInputConnection?.getCursorCapsMode(requested) ?: 0
         return if (capsMode != 0) ShiftState.ON else ShiftState.OFF
     }
 }
