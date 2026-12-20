@@ -9,29 +9,49 @@ import {
 
 export class GeminiAIProvider implements AIProvider {
   readonly name = "gemini";
+  readonly normalizedModel: string;
 
   constructor(
     private readonly apiKey: string,
-    private readonly model: string
-  ) {}
+    model: string
+  ) {
+    this.normalizedModel = GeminiAIProvider.normalizeModel(model);
+  }
+
+  static normalizeModel(rawModel: string): string {
+    return rawModel
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/^(models\/)+/i, "")
+      .trim();
+  }
+
+  static buildGenerateContentUrl(rawModel: string): string {
+    const modelId = GeminiAIProvider.normalizeModel(rawModel);
+    if (!modelId) {
+      throw new ProviderNotConfiguredError(
+        "GEMINI_MODEL is empty or invalid."
+      );
+    }
+    return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      modelId
+    )}:generateContent`;
+  }
 
   isConfigured(): boolean {
-    return this.apiKey.trim().length > 0;
+    return this.apiKey.trim().length > 0 && this.normalizedModel.length > 0;
   }
 
   async generate(input: AIGenerateInput, timeoutMs: number): Promise<AIGenerateOutput> {
-    if (!this.isConfigured()) {
+    if (!this.apiKey.trim()) {
       throw new ProviderNotConfiguredError(
         "AI provider is not configured (missing GEMINI_API_KEY)."
       );
     }
 
+    const url = GeminiAIProvider.buildGenerateContentUrl(this.normalizedModel);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      this.model
-    )}:generateContent`;
 
     try {
       const response = await fetch(url, {
@@ -39,7 +59,7 @@ export class GeminiAIProvider implements AIProvider {
         signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": this.apiKey
+          "x-goog-api-key": this.apiKey.trim()
         },
         body: JSON.stringify({
           systemInstruction: {
@@ -59,8 +79,34 @@ export class GeminiAIProvider implements AIProvider {
       });
 
       if (!response.ok) {
+        const rawBody = await response.text().catch(() => "");
+        let upstreamMessage = "";
+        try {
+          const parsed = JSON.parse(rawBody) as { error?: { message?: string } };
+          upstreamMessage = parsed.error?.message ?? "";
+        } catch {
+          upstreamMessage = rawBody;
+        }
+
+        const sanitizedDetail = upstreamMessage
+          .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED]")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 180);
+
+        console.error(
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            event: "gemini_upstream_error",
+            model: this.normalizedModel,
+            status: response.status,
+            detail: sanitizedDetail || undefined
+          })
+        );
+
+        const suffix = sanitizedDetail ? `: ${sanitizedDetail}` : "";
         throw new ProviderUpstreamError(
-          `Upstream AI provider returned HTTP ${response.status}`,
+          `Upstream AI provider (${this.normalizedModel}) returned HTTP ${response.status}${suffix}`,
           response.status === 429 ? 429 : 502
         );
       }

@@ -22,7 +22,7 @@ Node.js + TypeScript + Express API for AIKEY's `/ai` (`POST /v1/ai/generate`), `
 | `REQUIRE_AUTH` | Optional | `"true"` \| `"false"` (default `false`) | Enforces Firebase ID token verification when `"true"` |
 | `REQUIRE_APP_CHECK` | Optional | `"true"` \| `"false"` (default `false`) | Enforces `X-Firebase-AppCheck` header when `"true"` |
 | `GEMINI_API_KEY` | Yes | Gemini API key string (default `""`) | Stored exclusively on backend |
-| `GEMINI_MODEL` | Optional | Model ID string (default `gemini-2.5-flash`) | Gemini model identifier |
+| `GEMINI_MODEL` | Optional | Model ID string (default `gemini-3.5-flash-lite`) | Gemini model identifier |
 | `TAVILY_API_KEY` | Optional | Tavily API key string (default `""`) | Enables live search grounding for `/v1/ai/answer` |
 | `PROVIDER_TIMEOUT_MS` | Optional | Integer `1000..60000` (default `15000`) | Upstream AI/Search timeout in ms |
 | `RATE_LIMIT_WINDOW_MS` | Optional | Integer `1000..3600000` (default `60000`) | Per-user sliding window duration |

@@ -19,7 +19,7 @@ const envSchema = z.object({
     .optional()
     .transform((v) => v === "true"),
   GEMINI_API_KEY: z.string().trim().optional().default(""),
-  GEMINI_MODEL: z.string().trim().min(1).default("gemini-2.5-flash"),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
   TAVILY_API_KEY: z.string().trim().optional().default(""),
   PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),

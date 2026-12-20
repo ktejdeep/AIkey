@@ -28,6 +28,7 @@ const server = app.listen(config.PORT, "0.0.0.0", () => {
       trustProxy: config.TRUST_PROXY,
       firebaseConfigured: tokenVerifier.isConfigured(),
       aiProviderConfigured: aiProvider.isConfigured(),
+      geminiModel: aiProvider.normalizedModel,
       searchProviderConfigured: searchProvider.isConfigured()
     })
   );

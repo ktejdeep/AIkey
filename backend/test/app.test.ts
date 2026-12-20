@@ -8,7 +8,9 @@ import {
   AIGenerateInput,
   AIGenerateOutput,
   AIProvider,
-  ProviderTimeoutError
+  ProviderNotConfiguredError,
+  ProviderTimeoutError,
+  ProviderUpstreamError
 } from "../src/providers/ai/AIProvider.js";
 import { GeminiAIProvider } from "../src/providers/ai/GeminiAIProvider.js";
 import { SearchProvider, SearchSnippet } from "../src/providers/search/SearchProvider.js";
@@ -267,5 +269,91 @@ describe("AIKEY Backend API", () => {
     const res = await request(app).post("/v1/ai/generate").send({ prompt: "Hello" });
     assert.equal(res.status, 200);
     assert.equal(res.body.text, "Open response");
+  });
+
+  it("normalizes Gemini model URLs and avoids duplicate /models/ segments", () => {
+    assert.equal(
+      GeminiAIProvider.buildGenerateContentUrl("gemini-3.5-flash-lite"),
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    );
+    assert.equal(
+      GeminiAIProvider.buildGenerateContentUrl('  "models/models/gemini-3.5-flash-lite"  '),
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    );
+    assert.throws(
+      () => GeminiAIProvider.buildGenerateContentUrl("models/"),
+      ProviderNotConfiguredError
+    );
+  });
+
+  it("sends Reply with OK to Gemini with x-goog-api-key and preserves sanitized upstream 404 details", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      let capturedUrl = "";
+      let capturedApiKeyHeader = "";
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrl = String(input);
+        const headers = new Headers(init?.headers);
+        capturedApiKeyHeader = headers.get("x-goog-api-key") ?? "";
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "OK" }] } }]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch;
+
+      const provider = new GeminiAIProvider("AIzaTestSecretKeyValue1234567890", "gemini-3.5-flash-lite");
+      const okResult = await provider.generate(
+        {
+          systemInstruction: "Be concise.",
+          userContent: "Reply with OK"
+        },
+        5000
+      );
+
+      assert.equal(okResult.text, "OK");
+      assert.equal(
+        capturedUrl,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+      );
+      assert.equal(capturedApiKeyHeader, "AIzaTestSecretKeyValue1234567890");
+      assert.equal(capturedUrl.includes("AIza"), false);
+
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 404,
+              message: "models/bad-model is not found for API version v1beta (key AIzaTestSecretKeyValue1234567890)"
+            }
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } }
+        )) as typeof fetch;
+
+      const failingProvider = new GeminiAIProvider("AIzaTestSecretKeyValue1234567890", "bad-model");
+      await assert.rejects(
+        () =>
+          failingProvider.generate(
+            {
+              systemInstruction: "Be concise.",
+              userContent: "Reply with OK"
+            },
+            5000
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof ProviderUpstreamError);
+          assert.equal(err.statusCode, 502);
+          assert.match(err.message, /bad-model/);
+          assert.match(err.message, /HTTP 404/);
+          assert.equal(err.message.includes("AIzaTestSecretKeyValue"), false);
+          assert.match(err.message, /\[REDACTED\]/);
+          return true;
+        }
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
