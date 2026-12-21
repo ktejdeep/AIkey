@@ -30,6 +30,12 @@ Node.js + TypeScript + Express API for AIKEY's `/ai` (`POST /v1/ai/generate`), `
 | `DAILY_USER_QUOTA` | Optional | Integer `1..100000` (default `100`) | Max requests per user per UTC day |
 | `MAX_PROMPT_CHARS` | Optional | Integer `100..10000` (default `2000`) | Max prompt/question/selection length |
 
+## Streaming replies
+
+The three AI endpoints accept `Accept: application/x-ndjson` for incremental replies. Use Node 22 and disable response buffering at the HTTPS proxy for these routes. The server requests [Gemini streaming generation](https://ai.google.dev/api/generate-content) and forwards one JSON record per line. A `delta` is a temporary preview. Only the final `text` record can be applied. A stream that ends with an `error` or closes without `text` must be discarded. Clients must also handle a single JSON reply for older servers and errors before the first chunk.
+
+Search has a two-second budget, capped by `PROVIDER_TIMEOUT_MS`. If no results arrive, the question goes to the model with live search marked unavailable. The configured generation timeout applies separately.
+
 ## Local Development & Verification
 
 ```bash

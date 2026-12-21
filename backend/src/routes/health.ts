@@ -11,8 +11,10 @@ export function createHealthRouter(
   const router = Router();
 
   router.get("/", (_req: Request, res: Response) => {
+    const revision = process.env.RENDER_GIT_COMMIT;
     res.json({
       status: "ok",
+      revision: revision && /^[a-f0-9]{40}$/i.test(revision) ? revision.slice(0, 12) : undefined,
       firebaseConfigured: verifier.isConfigured(),
       aiProviderConfigured: aiProvider.isConfigured(),
       searchProviderConfigured: searchProvider.isConfigured()

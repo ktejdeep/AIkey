@@ -27,6 +27,8 @@ export interface AIGenerateInput {
   userContent: string;
   temperature?: number;
   maxOutputTokens?: number;
+  onDelta?: (text: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface AIGenerateOutput {

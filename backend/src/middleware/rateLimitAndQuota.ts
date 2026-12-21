@@ -4,6 +4,7 @@ import { AuthenticatedRequest } from "./firebaseAuth.js";
 export type QuotaResponse = Response<unknown, { quotaRemaining?: number }>;
 
 export class UsageLimiter {
+  private nextPruneAt = 0;
   private readonly rateBuckets = new Map<string, number[]>();
   private readonly dailyQuotas = new Map<string, { date: string; count: number }>();
 
@@ -54,7 +55,9 @@ export class UsageLimiter {
       this.dailyQuotas.set(uid, { date: today, count: usedToday + 1 });
       res.locals.quotaRemaining = Math.max(0, this.dailyQuota - (usedToday + 1));
 
-      if (this.rateBuckets.size > 1000) {
+      // Per-user checks above stay exact. Amortize global cleanup across requests.
+      if (now >= this.nextPruneAt) {
+        this.nextPruneAt = now + this.windowMs;
         this.pruneStaleEntries(windowStart, today);
       }
 

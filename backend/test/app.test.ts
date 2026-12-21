@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { describe, it } from "node:test";
 import request from "supertest";
 import { createApp } from "../src/app.js";
@@ -61,6 +62,135 @@ describe("AIKEY Backend API", () => {
     RATE_LIMIT_MAX_REQUESTS: "5",
     DAILY_USER_QUOTA: "10",
     MAX_PROMPT_CHARS: "500"
+  });
+
+  it("streams only requested drafts and preserves the final response for all three commands", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(),
+      aiProvider: new StubAIProvider(async ({ onDelta }) => {
+        assert.ok(onDelta);
+        onDelta("Hello");
+        onDelta(" there");
+        return { text: "Hello there", provider: "stub" };
+      }),
+      searchProvider: new StubSearchProvider()
+    });
+    for (const [route, body] of Object.entries({
+      generate: { prompt: "Hello" },
+      answer: { question: "Hello?" },
+      rewrite: { selectedText: "Hi", instruction: "Formal" }
+    })) {
+      const res = await request(app).post("/v1/ai/" + route)
+        .set("Accept", "application/x-ndjson")
+        .set("X-Firebase-AppCheck", "valid-appcheck-token")
+        .set("Authorization", "Bearer valid-id-token")
+        .buffer().send(body);
+      assert.equal(res.status, 200);
+      assert.match(res.type, /x-ndjson/);
+      const records = res.text.trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(records[0], { delta: "Hello" });
+      assert.deepEqual(records[1], { delta: " there" });
+      assert.equal(records[2].text, "Hello there");
+      assert.equal(records[2].usedLiveSearch, route === "answer" ? false : undefined);
+    }
+  });
+
+  it("delivers a preview over HTTP while the provider is still generating", async () => {
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => { finish = resolve; });
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(),
+      aiProvider: new StubAIProvider(async ({ onDelta }) => {
+        onDelta?.("First");
+        await waiting;
+        return { text: "First reply", provider: "stub" };
+      }),
+      searchProvider: new StubSearchProvider()
+    });
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      assert.ok(address && typeof address === "object");
+      const res = await fetch("http://127.0.0.1:" + address.port + "/v1/ai/generate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
+          Authorization: "Bearer valid-id-token",
+          "X-Firebase-AppCheck": "valid-appcheck-token"
+        },
+        body: JSON.stringify({ prompt: "Hello" }),
+        signal: AbortSignal.timeout(5000)
+      });
+      const reader = res.body!.getReader();
+      const first = await reader.read();
+      assert.equal(new TextDecoder().decode(first.value), '{"delta":"First"}\n');
+      finish();
+      let result = "";
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        result += new TextDecoder().decode(chunk.value);
+      }
+      assert.equal(JSON.parse(result).text, "First reply");
+    } finally {
+      finish();
+      server.close();
+    }
+  });
+
+  it("never supplies final text after a mid-stream provider failure", async () => {
+    const app = createApp({
+      config: baseConfig,
+      tokenVerifier: new MockTokenVerifier(),
+      aiProvider: new StubAIProvider(async ({ onDelta }) => {
+        onDelta?.("unfinished");
+        throw new ProviderTimeoutError();
+      }),
+      searchProvider: new StubSearchProvider()
+    });
+    const res = await request(app).post("/v1/ai/generate")
+      .set("Accept", "application/x-ndjson")
+      .set("X-Firebase-AppCheck", "valid-appcheck-token")
+      .set("Authorization", "Bearer valid-id-token")
+      .buffer().send({ prompt: "Hello" });
+    assert.match(res.text, /STREAM_INTERRUPTED/);
+    assert.doesNotMatch(res.text, /"text":/);
+  });
+
+  it("decodes split UTF-8 Gemini events, omits thought parts and rejects incomplete output", async () => {
+    const original = globalThis.fetch;
+    const provider = new GeminiAIProvider("test", "test");
+    const deltas: string[] = [];
+    const input = { systemInstruction: "Test", userContent: "Hi", onDelta: (d: string) => deltas.push(d) };
+    const start = 'data: {"candidates":[{"content":{"parts":[{"text":"hidden","thought":true},{"text":"Hi 😊"}]}}]}\r\n\r\n';
+    const end = 'data: {"candidates":[{"content":{"parts":[{"text":"!"}]},"finishReason":"STOP"}]}\n\n';
+    try {
+      for (const complete of [true, false]) {
+        globalThis.fetch = async (url) => {
+          assert.match(String(url), /:streamGenerateContent\?alt=sse$/);
+          return new Response(new ReadableStream({
+            start(controller) {
+              for (const byte of Buffer.from(start + (complete ? end : ""))) {
+                controller.enqueue(Uint8Array.of(byte));
+              }
+              controller.close();
+            }
+          }));
+        };
+        if (complete) {
+          assert.equal((await provider.generate(input, 5000)).text, "Hi 😊!");
+          assert.deepEqual(deltas, ["Hi 😊", "!"]);
+        } else {
+          await assert.rejects(provider.generate(input, 5000), ProviderUpstreamError);
+        }
+      }
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it("GET /v1/health reports configuration status", async () => {
@@ -142,7 +272,7 @@ describe("AIKEY Backend API", () => {
       config: baseConfig,
       tokenVerifier: new MockTokenVerifier(true),
       aiProvider: new StubAIProvider(async (input) => ({
-        text: `Echo: ${input.userContent.slice(0, 20)}`,
+        text: `Echo: ${input.userContent}`,
         provider: "stub"
       })),
       searchProvider: new StubSearchProvider([
@@ -188,6 +318,13 @@ describe("AIKEY Backend API", () => {
       });
     assert.equal(rewriteRes.status, 200);
     assert.match(rewriteRes.body.text, /^Echo:/);
+    const edit = JSON.parse(rewriteRes.body.text.slice("Echo:".length));
+    assert.deepEqual(edit, {
+      instruction: "Make formal",
+      before: "Hey team, ",
+      selected: "i am gonna go",
+      after: " to the meeting."
+    });
     assert.equal(rewriteRes.body.quotaRemaining, 6);
   });
 
